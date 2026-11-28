@@ -50,6 +50,7 @@ use crate::messages::{
     WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
 };
 use crate::system_notifications::SystemNotificationState;
+use crate::system_settings;
 use crate::util::{get_window_long, load_cursor, set_window_long, system_appearance};
 use crate::vsync::VSyncProvider;
 use crate::vsync_worker::VsyncWorker;
@@ -116,6 +117,7 @@ struct WindowsPlatformState {
     vsync: RefCell<Option<Arc<VsyncWorker>>>,
     power_mode: Cell<PowerMode>,
     effective_power: RefCell<Option<(power::Registration, Task<()>)>>,
+    accessibility_display: Cell<AccessibilityDisplay>,
 }
 
 #[derive(Default)]
@@ -128,6 +130,7 @@ struct PlatformCallbacks {
     system_sleep: Cell<Option<Box<dyn FnMut()>>>,
     system_wake: Cell<Option<Box<dyn FnMut()>>>,
     power_mode_change: Cell<Option<Box<dyn FnMut()>>>,
+    accessibility_display_change: Cell<Option<Box<dyn FnMut()>>>,
     displays_changed: Cell<Option<Box<dyn FnMut()>>>,
 }
 
@@ -143,6 +146,7 @@ impl WindowsPlatformState {
             vsync: RefCell::new(None),
             power_mode: Cell::new(PowerMode::Unknown),
             effective_power: RefCell::new(None),
+            accessibility_display: Cell::new(system_settings::accessibility_display()),
         })
     }
 }
@@ -547,6 +551,18 @@ impl Platform for WindowsPlatform {
             .state
             .callbacks
             .keyboard_layout_change
+            .set(Some(callback));
+    }
+
+    fn accessibility_display(&self) -> AccessibilityDisplay {
+        self.inner.state.accessibility_display.get()
+    }
+
+    fn on_accessibility_display_change(&self, callback: Box<dyn FnMut()>) {
+        self.inner
+            .state
+            .callbacks
+            .accessibility_display_change
             .set(Some(callback));
     }
 
@@ -1264,6 +1280,7 @@ impl WindowsPlatformInner {
             }
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(),
+            WM_SETTINGCHANGE => self.handle_setting_change(wparam, lparam),
             WM_QUERYENDSESSION => Some(1),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
             _ => None,
@@ -1426,6 +1443,27 @@ impl WindowsPlatformInner {
             |callback| callback(),
         );
         Some(0)
+    }
+
+    fn handle_setting_change(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        // With no action, lParam names the area of settings that changed.
+        let area = PCWSTR::from_raw(lparam.0 as _);
+        // SAFETY: a WM_SETTINGCHANGE without an action carries a
+        // null-terminated string in lParam, or null, which was ruled out.
+        let area = (wparam.0 == 0 && !area.is_null())
+            .then(|| unsafe { area.to_string() }.ok())
+            .flatten();
+        if system_settings::changes_accessibility_display(wparam.0, area.as_deref()) {
+            let display = system_settings::accessibility_display();
+            if self.state.accessibility_display.replace(display) != display {
+                self.with_callback(
+                    |callbacks| &callbacks.accessibility_display_change,
+                    |callback| callback(),
+                );
+            }
+        }
+        // Windows keep handling the same broadcast for their own settings.
+        None
     }
 
     fn monitor_power_mode(
