@@ -60,6 +60,7 @@ use crate::linux::{
 };
 use crate::linux::{
     ImeInput, LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info,
+    update_accessibility_display,
 };
 
 use gpui::{
@@ -662,6 +663,18 @@ impl X11Client {
                         XDPEvent::TextScaleFactor(_) => {
                             // noop, the desktop already folds this into `Xft.dpi`, which
                             // the scale factor comes from.
+                        }
+                        XDPEvent::IncreaseContrast(increase) => {
+                            let common = client.0.borrow().common.clone();
+                            update_accessibility_display(&common, |display| {
+                                display.increase_contrast = increase
+                            });
+                        }
+                        XDPEvent::ReduceMotion(reduce) => {
+                            let common = client.0.borrow().common.clone();
+                            update_accessibility_display(&common, |display| {
+                                display.reduce_motion = reduce
+                            });
                         }
                     }
                 }
