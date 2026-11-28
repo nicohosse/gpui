@@ -1,7 +1,7 @@
 use crate::{
-    Action, AnyWindowHandle, App, AppContext, Application, ApplicationHandle, AssetSource,
-    AsyncApp, AvailableSpace, BackgroundExecutor, Bounds, Capslock, Element, Empty, EventEmitter,
-    ForegroundExecutor, Global, GlobalContext, InputEvent, Keystroke, Modifiers,
+    AccessibilityDisplay, Action, AnyWindowHandle, App, AppContext, Application, ApplicationHandle,
+    AssetSource, AsyncApp, AvailableSpace, BackgroundExecutor, Bounds, Capslock, Element, Empty,
+    EventEmitter, ForegroundExecutor, Global, GlobalContext, InputEvent, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseButton, Observation, Pixels, Platform, PlatformHeadlessRenderer,
     PlatformTextSystem, Point, Render, Result, Size, Task, TextSystem, Window, WindowBounds,
     WindowContext, WindowHandle, WindowOptions, WindowVisibility,
@@ -193,6 +193,12 @@ impl TestAppContext {
     /// The name of the test function that created this `TestAppContext`
     pub fn test_function_name(&self) -> Option<&'static str> {
         self.fn_name
+    }
+
+    /// Changes the system's accessibility preferences for what is shown, as
+    /// the user would in the system's settings, and notifies observers.
+    pub fn simulate_accessibility_display(&self, display: AccessibilityDisplay) {
+        self.test_platform.simulate_accessibility_display(display);
     }
 
     /// Starts another app in a fresh foreground session on this scheduler.
@@ -1213,6 +1219,28 @@ mod tests {
         cx.update(|cx| cx.register_url_scheme("gpui-test-platform"))
             .await
             .expect("register_url_scheme should be a no-op in tests");
+    }
+
+    #[gpui::test]
+    fn accessibility_display_changes_reach_observers(cx: &mut TestAppContext) {
+        use crate::AccessibilityDisplay;
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|cx| {
+            cx.on_accessibility_display_change({
+                let seen = seen.clone();
+                move |cx| seen.borrow_mut().push(cx.accessibility_display())
+            })
+        });
+        let reduced = AccessibilityDisplay {
+            reduce_transparency: true,
+            ..Default::default()
+        };
+        cx.simulate_accessibility_display(reduced);
+        // An unchanged preference notifies no one.
+        cx.simulate_accessibility_display(reduced);
+        assert_eq!(*seen.borrow(), [reduced]);
+        assert_eq!(cx.update(|cx| cx.accessibility_display()), reduced);
     }
 
     #[gpui::test]

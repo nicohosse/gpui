@@ -49,8 +49,8 @@ use crate::asset_cache::CachedLoad;
 use crate::inspector::InspectorElementRegistry;
 use crate::subscription::{SingleSubscriberSet, SubscriberSet};
 use crate::{
-    Action, ActionBuildError, ActivityGuard, AnyView, AnyWindowHandle, AppContext,
-    AppLifecyclePhase, Asset, AssetSource, BackgroundExecutor, Bounds, ClipboardItem,
+    AccessibilityDisplay, Action, ActionBuildError, ActivityGuard, AnyView, AnyWindowHandle,
+    AppContext, AppLifecyclePhase, Asset, AssetSource, BackgroundExecutor, Bounds, ClipboardItem,
     ClipboardKind, ClipboardReadError, DispatchPhase, DisplayChanges, DisplayEvent, DisplayId,
     EventEmitter, FocusHandle, FocusId, ForegroundExecutor, Global, KeyBinding, KeyContext, Keymap,
     Keystroke, LayoutId, Menu, MenuItem, MissingGlyph, PathPromptOptions, Pixels, Platform,
@@ -962,6 +962,7 @@ pub struct App {
     keystroke_interceptors: SingleSubscriberSet<KeystrokeObserver>,
     keyboard_layout_observers: SingleSubscriberSet<Handler>,
     text_scale_factor_observers: SingleSubscriberSet<Handler>,
+    accessibility_display_observers: SingleSubscriberSet<Handler>,
     missing_glyph_callback: Rc<MissingGlyphCallbackSlot>,
     thermal_state_observers: SingleSubscriberSet<Handler>,
     display_observers: SingleSubscriberSet<DisplayHandler>,
@@ -1126,6 +1127,7 @@ impl App {
                 keystroke_interceptors: SingleSubscriberSet::new(),
                 keyboard_layout_observers: SingleSubscriberSet::new(),
                 text_scale_factor_observers: SingleSubscriberSet::new(),
+                accessibility_display_observers: SingleSubscriberSet::new(),
                 missing_glyph_callback: Rc::default(),
                 thermal_state_observers: SingleSubscriberSet::new(),
                 display_observers: SingleSubscriberSet::new(),
@@ -1184,6 +1186,12 @@ impl App {
 
         platform.on_text_scale_factor_change(app.callback(|cx| {
             cx.text_scale_factor_observers
+                .clone()
+                .retain(move |callback| (callback)(cx));
+        }));
+
+        platform.on_accessibility_display_change(app.callback(|cx| {
+            cx.accessibility_display_observers
                 .clone()
                 .retain(move |callback| (callback)(cx));
         }));
@@ -1363,6 +1371,19 @@ impl App {
             callback(cx);
             true
         }))
+    }
+
+    /// Invokes a handler when the system's accessibility preferences for what
+    /// is shown change.
+    pub fn on_accessibility_display_change<F>(&self, mut callback: F) -> Subscription
+    where
+        F: 'static + FnMut(&mut App),
+    {
+        self.accessibility_display_observers
+            .insert(Box::new(move |cx| {
+                callback(cx);
+                true
+            }))
     }
 
     /// Gracefully quit the application via the platform's standard routine.
@@ -1988,6 +2009,11 @@ impl App {
     /// Returns the factor by which text should be scaled, on top of the window's scale factor.
     pub fn text_scale_factor(&self) -> f32 {
         self.platform.text_scale_factor()
+    }
+
+    /// Returns the system's accessibility preferences for what is shown.
+    pub fn accessibility_display(&self) -> AccessibilityDisplay {
+        self.platform.accessibility_display()
     }
 
     /// Reads data from the given clipboard.

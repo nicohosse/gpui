@@ -1,8 +1,8 @@
 use crate::{
-    ActivityGuard, AnyWindowHandle, AppLifecyclePhase, ClipboardItem, ClipboardKind, CursorStyle,
-    ForegroundExecutor, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformTextSystem,
-    SharedString, SystemNotification, SystemNotificationResponse, Task, WindowAppearance, WindowId,
-    WindowParams,
+    AccessibilityDisplay, ActivityGuard, AnyWindowHandle, AppLifecyclePhase, ClipboardItem,
+    ClipboardKind, CursorStyle, ForegroundExecutor, Platform, PlatformDisplay,
+    PlatformKeyboardLayout, PlatformTextSystem, SharedString, SystemNotification,
+    SystemNotificationResponse, Task, WindowAppearance, WindowId, WindowParams,
     platform::{
         HeadlessRendererFn,
         test::{TestDisplay, TestWindow, window::TestWindowState},
@@ -60,6 +60,8 @@ pub struct TestPlatform {
     idle_sleep_prevention_delay: Cell<Duration>,
     idle_sleep_prevention_fails: Cell<bool>,
     headless_renderer_factory: Option<Rc<HeadlessRendererFn>>,
+    accessibility_display: Cell<AccessibilityDisplay>,
+    accessibility_display_change: RefCell<Option<Box<dyn FnMut()>>>,
     weak: Weak<Self>,
     pub(crate) open_urls_callback: Cell<Option<Box<dyn FnMut(Vec<String>)>>>,
     pub(crate) reopen_callback: Cell<Option<Box<dyn FnMut()>>>,
@@ -131,6 +133,8 @@ impl TestPlatform {
             idle_sleep_prevention_count: Arc::new(AtomicUsize::new(0)),
             idle_sleep_prevention_delay: Cell::new(Duration::ZERO),
             idle_sleep_prevention_fails: Cell::new(false),
+            accessibility_display: Cell::default(),
+            accessibility_display_change: RefCell::default(),
             weak: weak.clone(),
             opened_url: Default::default(),
             revealed_path: Default::default(),
@@ -254,6 +258,19 @@ impl TestPlatform {
             })
             .detach();
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn simulate_accessibility_display(&self, display: AccessibilityDisplay) {
+        if self.accessibility_display.replace(display) == display {
+            return;
+        }
+        let callback = self.accessibility_display_change.borrow_mut().take();
+        if let Some(mut callback) = callback {
+            callback();
+            self.accessibility_display_change
+                .borrow_mut()
+                .get_or_insert(callback);
+        }
+    }
 }
 
 impl Platform for TestPlatform {
@@ -274,6 +291,14 @@ impl Platform for TestPlatform {
     }
 
     fn on_keyboard_layout_change(&self, _: Box<dyn FnMut()>) {}
+
+    fn accessibility_display(&self) -> AccessibilityDisplay {
+        self.accessibility_display.get()
+    }
+
+    fn on_accessibility_display_change(&self, callback: Box<dyn FnMut()>) {
+        *self.accessibility_display_change.borrow_mut() = Some(callback);
+    }
 
     fn prevent_app_nap(&self, _reason: &str) -> ActivityGuard {
         ActivityGuard::noop()

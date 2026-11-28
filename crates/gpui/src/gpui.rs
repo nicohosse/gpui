@@ -247,6 +247,7 @@ pub use path::{
     FillOptions, FillRule, LineCap, LineJoin, Path, PathBuilder, PathCurve, PathStyle, PathTile,
     StrokeOptions, Transform,
 };
+pub use platform::AccessibilityDisplay;
 #[cfg_attr(not(target_os = "macos"), expect(deprecated))]
 pub use platform::ActivationPolicy;
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
