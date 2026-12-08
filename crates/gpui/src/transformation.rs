@@ -292,6 +292,11 @@ pub struct TimedTransformation {
     min_frame_interval: Option<Duration>,
 }
 
+/// The matrix that flips a drawing horizontally about `center`.
+pub(crate) fn mirror_matrix(center: Point<Pixels>, scale_factor: f32) -> TransformationMatrix {
+    Transformation::scale(size(-1., 1.)).into_matrix(center, scale_factor)
+}
+
 impl TimedTransformation {
     /// Create a timed transformation that repeats every `period`. It animates
     /// nothing until [`Self::from`] and [`Self::to`] differ.

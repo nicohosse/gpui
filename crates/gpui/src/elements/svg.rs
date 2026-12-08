@@ -6,9 +6,9 @@ use std::{
 
 use crate::{
     App, Asset, Bounds, Element, GlobalElementId, Hitbox, InspectorElementId, InteractiveElement,
-    Interactivity, LayoutId, ParsedSvg, Pixels, SharedString, StyleRefinement, Styled,
-    TimedTransformation, Transformation, Window, element::ElementBox, scene::SpriteAnimation,
-    svg_renderer::SvgContent,
+    Interactivity, LayoutDirection, LayoutId, ParsedSvg, Pixels, SharedString, StyleRefinement,
+    Styled, TimedTransformation, Transformation, Window, element::ElementBox,
+    scene::SpriteAnimation, svg_renderer::SvgContent, transformation::mirror_matrix,
 };
 use gpui_util::ResultExt;
 
@@ -20,6 +20,7 @@ pub struct Svg {
     external_path: Option<SharedString>,
     data: Option<Arc<[u8]>>,
     data_path: Option<SharedString>,
+    mirrors: bool,
 }
 
 /// Create a new SVG element.
@@ -32,6 +33,7 @@ pub fn svg() -> Svg {
         external_path: None,
         data: None,
         data_path: None,
+        mirrors: false,
     }
 }
 
@@ -62,6 +64,15 @@ impl Svg {
         self
     }
 
+    /// Turn the SVG around where the layout it sits in runs right to left,
+    /// for an icon that points along the line of reading, such as a back
+    /// arrow or a sidebar. Like a transformation, it changes only the
+    /// drawing, not the layout or the hitbox.
+    pub fn mirrored_with_layout(mut self) -> Self {
+        self.mirrors = true;
+        self
+    }
+
     /// Transform the SVG element with the given transformation.
     /// Note that this won't effect the hitbox or layout of the element, only the rendering.
     pub fn with_transformation(mut self, transformation: Transformation) -> Self {
@@ -85,7 +96,7 @@ impl Svg {
 }
 
 impl Element for Svg {
-    type RequestLayoutState = ();
+    type RequestLayoutState = LayoutId;
     type PrepaintState = Option<Hitbox>;
 
     fn id(&self) -> Option<crate::ElementId> {
@@ -110,7 +121,7 @@ impl Element for Svg {
             cx,
             |style, window, cx| window.request_layout(style, None, cx),
         );
-        (layout_id, ())
+        (layout_id, layout_id)
     }
 
     fn prepaint(
@@ -138,13 +149,15 @@ impl Element for Svg {
         global_id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        layout_id: &mut Self::RequestLayoutState,
         hitbox: &mut Option<Hitbox>,
         window: &mut Window,
         cx: &mut App,
     ) where
         Self: Sized,
     {
+        let mirrored =
+            self.mirrors && window.layout_direction_of(*layout_id) == LayoutDirection::RightToLeft;
         self.interactivity.paint(
             global_id,
             inspector_id,
@@ -158,13 +171,18 @@ impl Element for Svg {
                 let animation = self
                     .transformation
                     .filter(|timed| timed.is_animated() && !cx.reduce_motion())
-                    .map(|timed| SpriteAnimation::new(timed, center, scale_factor));
+                    .map(|timed| {
+                        SpriteAnimation::new(timed, center, scale_factor).mirrored(mirrored)
+                    });
                 // Without an animation, such as with reduced motion, the SVG is
                 // drawn at its starting transformation.
                 let pose = self.transformation.map(|timed| timed.initial());
-                let transformation = pose
+                let mut transformation = pose
                     .map(|pose| pose.into_matrix(center, scale_factor))
                     .unwrap_or_default();
+                if mirrored {
+                    transformation = transformation.compose(mirror_matrix(center, scale_factor));
+                }
                 // The scene applies an animated sprite's alpha before each present,
                 // on top of the color it is inserted with.
                 let alpha = match animation {
@@ -555,6 +573,46 @@ mod tests {
             assert!(pose.center_offset.iter().all(|offset| offset.abs() < 1e-3));
         }
         assert_eq!(renders.get(), renders_before_frames);
+    }
+
+    #[crate::test]
+    fn a_mirrored_svg_stays_mirrored_while_it_is_animated(cx: &mut TestAppContext) {
+        let spin = TimedTransformation::rotation(Duration::from_secs(1), Transformation::default());
+        let (_, mut cx) = cx.add_window_view(move |window, _| {
+            window.set_layout_direction(crate::LayoutDirection::RightToLeft);
+            MirroredView { spin }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let scales = |window: &Window| {
+                let sprites = window.rendered_frame.scene.monochrome_sprites.iter();
+                sprites
+                    .map(|sprite| sprite.transformation.rotation_scale[0][0])
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(scales(window), [-1., -1., 1.]);
+
+            window.advance_scene_animations(cx);
+            assert_eq!(scales(window), [-1., -1., 1.]);
+        });
+    }
+
+    struct MirroredView {
+        spin: TimedTransformation,
+    }
+
+    impl Render for MirroredView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let icon = || svg().data(SQUARE_SVG).size(px(16.)).text_color(red());
+            div()
+                .child(icon().mirrored_with_layout())
+                .child(
+                    icon()
+                        .mirrored_with_layout()
+                        .with_timed_transformation(self.spin),
+                )
+                .child(icon())
+        }
     }
 
     #[crate::test]

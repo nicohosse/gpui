@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, Corners, Edges, Hsla, Path, PathCurve, PathTile,
     Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix, path::PathTiles,
+    transformation::mirror_matrix,
 };
 use smallvec::SmallVec;
 use std::{
@@ -145,6 +146,11 @@ impl Scene {
             };
             let pose = animation.transformation.at(elapsed);
             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
+            if animation.mirrored {
+                sprite.transformation = sprite
+                    .transformation
+                    .compose(mirror_matrix(animation.center, animation.scale_factor));
+            }
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
     }
@@ -1150,6 +1156,7 @@ pub(crate) struct SpriteAnimation {
     transformation: TimedTransformation,
     center: Point<Pixels>,
     scale_factor: f32,
+    mirrored: bool,
     base_color: Hsla,
     sprite_index: usize,
 }
@@ -1164,9 +1171,16 @@ impl SpriteAnimation {
             transformation,
             center,
             scale_factor,
+            mirrored: false,
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
         }
+    }
+
+    /// Whether the sprite is flipped horizontally before every pose.
+    pub(crate) fn mirrored(mut self, mirrored: bool) -> Self {
+        self.mirrored = mirrored;
+        self
     }
 }
 
