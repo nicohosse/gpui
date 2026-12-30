@@ -54,6 +54,7 @@ mod inspector;
 mod interactive;
 mod key_dispatch;
 mod keymap;
+mod mesh;
 mod path;
 mod platform;
 mod platform_scheduler;
@@ -242,6 +243,10 @@ pub use interactive::{
 pub use keymap::{
     BindingIndex, ContextEntry, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex,
     KeyContext, Keymap, KeymapVersion,
+};
+pub use mesh::{
+    MESH_SAMPLE_COUNT, Mesh, MeshCompositeUniforms, MeshLighting, MeshUniforms, MeshVertex,
+    PaintMesh,
 };
 pub use path::{
     FillOptions, FillRule, LineCap, LineJoin, Path, PathBuilder, PathCurve, PathStyle, PathTile,
