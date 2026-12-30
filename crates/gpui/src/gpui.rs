@@ -322,6 +322,7 @@ pub use profiler::{
     record_frame_event,
 };
 pub use refineable::{Cascade, CascadeSlot, IsEmpty, Refineable};
+pub use scene::FrameStep;
 pub use scene::{
     BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId, PaddedBool32,
     PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,

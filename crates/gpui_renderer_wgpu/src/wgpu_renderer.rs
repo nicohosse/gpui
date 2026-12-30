@@ -1654,7 +1654,9 @@ impl WgpuRendererCore {
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     // Native views are only composited by the Metal renderer.
-                    PrimitiveBatch::NativeViews(_) => {}
+                    PrimitiveBatch::NativeViews(_)
+                    | PrimitiveBatch::Meshes(_)
+                    | PrimitiveBatch::Glass(_) => {}
                 }
             }
             if let Some(queries) = queries {
