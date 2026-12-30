@@ -953,6 +953,8 @@ impl WindowsWindowInner {
         if let Some(result) = hidden_titlebar_getobject_result(self.hide_title_bar, lparam) {
             return Some(result);
         }
+        // A request that comes while the adapter is in use further up the stack falls through to
+        // `DefWindowProcW`. Clients are expected to ask again.
         let result = self.state.a11y.with_adapter(|a11y| {
             a11y.adapter.handle_wm_getobject(
                 accesskit_windows::WPARAM(wparam.0),

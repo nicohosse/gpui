@@ -2177,13 +2177,15 @@ mod tests {
 
     /// A window activated while its accessibility adapter is in use, as when a screen reader
     /// asks for the tree just as the window comes up, still tells the adapter, so the screen
-    /// reader finds the focused element.
+    /// reader finds the focused element, even one that asked while the adapter was in use. A
+    /// tree drawn while the adapter is in use reaches the screen reader as well.
     #[test]
     fn test_activation_reaches_a_busy_accessibility_adapter() -> anyhow::Result<()> {
-        use std::{cell::RefCell, rc::Rc};
+        use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
         use anyhow::Context as _;
-        use gpui::{Application, Empty, WindowOptions, prelude::*};
+        use futures::channel::oneshot;
+        use gpui::{Application, Empty, TitlebarOptions, WindowOptions, prelude::*};
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
         use windows::Win32::{
             Foundation::{HWND, LPARAM, WPARAM},
@@ -2203,14 +2205,23 @@ mod tests {
         use crate::util::ComApartment;
 
         /// Whether a UI Automation client, asking from another thread as screen readers do,
-        /// finds any element in the window with the keyboard focus.
-        fn screen_reader_finds_focus(hwnd: isize) -> anyhow::Result<bool> {
+        /// finds any element in the window with the keyboard focus. It asks once early, says so
+        /// on `asked`, and then again once the adapter is free.
+        fn screen_reader_finds_focus(
+            hwnd: isize,
+            asked: oneshot::Sender<()>,
+            adapter_is_free: mpsc::Receiver<()>,
+        ) -> anyhow::Result<bool> {
             let _com = ComApartment::new(COINIT_MULTITHREADED)?;
             // SAFETY: COM is initialized on this thread, and the window stays open while the
             // UI thread waits for this thread's answer.
             unsafe {
                 let automation: IUIAutomation =
                     CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                // What it finds while the adapter is in use doesn't matter.
+                automation.ElementFromHandle(HWND(hwnd as _)).ok();
+                asked.send(()).ok();
+                adapter_is_free.recv()?;
                 let window = automation.ElementFromHandle(HWND(hwnd as _))?;
                 let has_focus = automation.CreatePropertyCondition(
                     UIA_HasKeyboardFocusPropertyId,
@@ -2220,14 +2231,31 @@ mod tests {
             }
         }
 
+        /// The window's name as the same kind of client reads it.
+        fn screen_reader_reads_name(hwnd: isize) -> anyhow::Result<String> {
+            let _com = ComApartment::new(COINIT_MULTITHREADED)?;
+            // SAFETY: as in `screen_reader_finds_focus`.
+            unsafe {
+                let automation: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                let window = automation.ElementFromHandle(HWND(hwnd as _))?;
+                Ok(window.CurrentName()?.to_string())
+            }
+        }
+
         let _desktop = WindowsPlatform::lock_desktop_for_test();
         let platform = Rc::new(WindowsPlatform::for_window_tests()?);
         let outcome = Rc::new(RefCell::new(None));
         Application::with_platform(platform.clone()).run({
             let outcome = outcome.clone();
             move |cx| {
-                // Keep the window hidden so only the test sends WM_ACTIVATE.
+                // Keep the window hidden so only the test sends WM_ACTIVATE. It has a title from
+                // the start, since Windows would name a window without one after its new title.
                 let options = WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Before".into()),
+                        ..Default::default()
+                    }),
                     show: false,
                     focus: false,
                     ..Default::default()
@@ -2260,7 +2288,9 @@ mod tests {
                                 )
                             };
                         };
-                        {
+                        let (asked, was_asked) = oneshot::channel();
+                        let (free_adapter, adapter_is_free) = mpsc::channel();
+                        let reader = {
                             // Let the activation tasks run while the adapter is still busy,
                             // without recursively polling the foreground executor.
                             let _in_use = inner.hold_accessibility_adapter();
@@ -2268,12 +2298,38 @@ mod tests {
                             cx.spawn(async |_| {}).await;
                             activate(WA_ACTIVE);
                             cx.spawn(async |_| {}).await;
+                            let reader = cx
+                                .background_executor()
+                                .dedicated()
+                                .name("screen-reader")
+                                .spawn(move |_| async move {
+                                    screen_reader_finds_focus(hwnd, asked, adapter_is_free)
+                                });
+                            was_asked.await?;
+                            reader
+                        };
+                        free_adapter.send(())?;
+                        let found_focus = reader.await?;
+
+                        // The screen reader's request started accessibility, so this frame sends
+                        // the first tree.
+                        cx.update_window((*window).into(), |_, window, cx| {
+                            window.draw(cx).clear(cx)
+                        })?;
+                        {
+                            let _in_use = inner.hold_accessibility_adapter();
+                            cx.update_window((*window).into(), |_, window, cx| {
+                                window.set_window_title("After");
+                                window.draw(cx).clear(cx);
+                            })?;
                         }
-                        cx.background_executor()
+                        let name = cx
+                            .background_executor()
                             .dedicated()
                             .name("screen-reader")
-                            .spawn(move |_| async move { screen_reader_finds_focus(hwnd) })
-                            .await
+                            .spawn(move |_| async move { screen_reader_reads_name(hwnd) })
+                            .await?;
+                        anyhow::Ok((found_focus, name))
                     }
                     .await;
                     *outcome.borrow_mut() = Some(result);
@@ -2294,8 +2350,9 @@ mod tests {
             }
         });
 
-        let found_focus = outcome.take().context("launch task did not run")??;
+        let (found_focus, name) = outcome.take().context("launch task did not run")??;
         assert!(found_focus, "the screen reader found no focused element");
+        assert_eq!(name, "After", "the tree drawn while the adapter was in use");
         Ok(())
     }
 

@@ -514,7 +514,7 @@ impl WindowsWindowInner {
         let adapter = a11y.adapter.borrow_mut();
         gpui_util::defer(move || {
             drop(adapter);
-            a11y.flush_pending_focus();
+            a11y.flush_pending();
         })
     }
 
@@ -1654,17 +1654,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
-        let events = self
-            .state
-            .a11y
-            .with_adapter(|a11y| a11y.adapter.update_if_active(|| tree_update));
-        // Release the adapter before raising events, because
-        // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`
-        // which may send a nested `WM_GETOBJECT` back into this window
-        // procedure, re-entering `handle_wm_getobject` which also needs the adapter.
-        if let Some(events) = events {
-            events.raise();
-        }
+        self.state.a11y.update_tree(tree_update);
     }
 
     fn a11y_update_window_bounds(&self) {
@@ -1672,22 +1662,48 @@ impl PlatformWindow for WindowsWindow {
     }
 }
 
+/// The window's accessibility adapter, and what arrived while it was in use.
+///
+/// Windows can send a message into this window's procedure while the adapter is still
+/// borrowed further up the same stack. What it brings for the adapter waits until the outer
+/// borrow ends, since a panic in a window procedure ends the program.
 #[derive(Default)]
 struct A11yState {
     adapter: RefCell<Option<A11yAdapter>>,
     pending_focus: Cell<Option<bool>>,
+    /// Each update holds the whole tree, so the newest replaces one that still waits.
+    pending_tree_update: Cell<Option<accesskit::TreeUpdate>>,
 }
 
 impl A11yState {
+    /// Returns `None` if there is no adapter or it's already in use.
     fn with_adapter<T>(&self, f: impl FnOnce(&mut A11yAdapter) -> Option<T>) -> Option<T> {
-        let result = self.adapter.borrow_mut().as_mut().and_then(f);
-        self.flush_pending_focus();
+        let result = self.adapter.try_borrow_mut().ok()?.as_mut().and_then(f);
+        self.flush_pending();
         result
     }
 
-    fn flush_pending_focus(&self) {
+    fn flush_pending(&self) {
+        if let Some(tree_update) = self.pending_tree_update.take() {
+            self.update_tree(tree_update);
+        }
         if let Some(focused) = self.pending_focus.take() {
             self.update_window_focus(focused);
+        }
+    }
+
+    fn update_tree(&self, tree_update: accesskit::TreeUpdate) {
+        if self.adapter.try_borrow_mut().is_err() {
+            self.pending_tree_update.set(Some(tree_update));
+            return;
+        }
+        let events = self.with_adapter(|a11y| a11y.adapter.update_if_active(|| tree_update));
+        // Release the adapter before raising events, because
+        // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`
+        // which may send a nested `WM_GETOBJECT` back into this window
+        // procedure, re-entering `handle_wm_getobject` which also needs the adapter.
+        if let Some(events) = events {
+            events.raise();
         }
     }
 
@@ -1698,6 +1714,9 @@ impl A11yState {
             self.pending_focus.set(Some(focused));
             return;
         };
+        // Raising the events of a waiting tree can bring a newer focus here first, and the one
+        // that still waits is older then.
+        self.pending_focus.take();
         let events = adapter
             .as_mut()
             .and_then(|a11y| a11y.adapter.update_window_focus_state(focused));
