@@ -1331,6 +1331,7 @@ impl CosmicTextSystemState {
                 is_emoji: loaded_font
                     .face_info
                     .is_color_glyph(GlyphId(glyph.glyph_id.into())),
+                is_rtl: glyph.level.is_rtl(),
             };
 
             if let Some(last_run) = runs

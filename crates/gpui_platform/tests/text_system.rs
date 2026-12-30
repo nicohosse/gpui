@@ -654,6 +654,27 @@ fn layout_line_orders_words_by_the_paragraph_direction() -> Result<()> {
     Ok(())
 }
 
+/// Every backend says which way each glyph's cluster runs, which carets and hit tests need.
+#[test]
+fn glyphs_report_the_direction_they_set_in() -> Result<()> {
+    let text_system = text_system_with_ibm_plex()?;
+
+    for text in ["ab \u{05d0}\u{05d1} c", "\u{05d0}\u{05d1} ab"] {
+        let layout = layout_text(&*text_system, text)?;
+        for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
+            let character = text[glyph.index..].chars().next();
+            // A space takes the direction of the paragraph or of the text around it.
+            if character == Some(' ') {
+                continue;
+            }
+            let hebrew = character.is_some_and(|character| !character.is_ascii());
+            assert_eq!(glyph.is_rtl, hebrew, "{character:?} in {text:?}");
+        }
+    }
+
+    Ok(())
+}
+
 #[test]
 fn layout_line_with_separators_at_line_edges() -> Result<()> {
     let text_system = text_system_with_ibm_plex()?;

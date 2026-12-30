@@ -246,6 +246,11 @@ pub struct ShapedGlyph {
 
     /// Whether this glyph is an emoji
     pub is_emoji: bool,
+
+    /// Whether this glyph sets right to left: its bidi embedding level is
+    /// odd. Its cluster's text then runs from the glyph's right edge to its
+    /// left, which caret placement and hit testing follow.
+    pub is_rtl: bool,
 }
 
 impl LineLayout {
@@ -1737,6 +1742,7 @@ mod tests {
             position: point(px(x), px(0.)),
             index,
             is_emoji: false,
+            is_rtl: false,
         }
     }
 

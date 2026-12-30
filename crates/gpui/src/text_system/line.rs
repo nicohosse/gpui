@@ -307,6 +307,7 @@ impl<'a> ShapedLineCursor<'a> {
                             position: point(glyph.position.x - previous_x, glyph.position.y),
                             index: glyph.index - previous_index,
                             is_emoji: glyph.is_emoji,
+                            is_rtl: glyph.is_rtl,
                         })
                         .collect(),
                 });
@@ -807,6 +808,7 @@ mod tests {
                 position: point(px(x), px(0.0)),
                 index,
                 is_emoji: false,
+                is_rtl: false,
             })
             .collect();
 
@@ -1383,18 +1385,21 @@ mod tests {
                                 position: point(px(0.0), px(0.0)),
                                 index: 0,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                             ShapedGlyph {
                                 id: GlyphId(0),
                                 position: point(px(10.0), px(0.0)),
                                 index: 1,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                             ShapedGlyph {
                                 id: GlyphId(0),
                                 position: point(px(20.0), px(0.0)),
                                 index: 2,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                         ]),
                     },
@@ -1406,18 +1411,21 @@ mod tests {
                                 position: point(px(30.0), px(0.0)),
                                 index: 3,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                             ShapedGlyph {
                                 id: GlyphId(0),
                                 position: point(px(40.0), px(0.0)),
                                 index: 4,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                             ShapedGlyph {
                                 id: GlyphId(0),
                                 position: point(px(50.0), px(0.0)),
                                 index: 5,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                         ]),
                     },
@@ -1773,6 +1781,7 @@ mod tests {
                 index: 2 * source,
                 position: point(px(8.) * i, px(0.)),
                 is_emoji: false,
+                is_rtl: false,
             });
         }
         let width = px(80.);
@@ -1904,6 +1913,7 @@ mod tests {
                             id: GlyphId(index as u32 + 1),
                             index,
                             is_emoji: false,
+                            is_rtl: false,
                             position: point(px(8.) * index, offset),
                         })
                         .collect(),
@@ -2009,18 +2019,21 @@ mod tests {
                                 position: point(px(0.0), px(1.0)),
                                 index: 0,
                                 is_emoji: true,
+                                is_rtl: false,
                             },
                             ShapedGlyph {
                                 id: GlyphId(12),
                                 position: point(px(17.0), px(1.0)),
                                 index: 1,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                             ShapedGlyph {
                                 id: GlyphId(13),
                                 position: point(px(19.0), px(-1.0)),
                                 index: 1,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                         ]),
                     },
@@ -2032,12 +2045,14 @@ mod tests {
                                 position: point(px(25.0), px(1.0)),
                                 index: 5,
                                 is_emoji: true,
+                                is_rtl: false,
                             },
                             ShapedGlyph {
                                 id: GlyphId(22),
                                 position: point(px(41.0), px(1.0)),
                                 index: 7,
                                 is_emoji: false,
+                                is_rtl: false,
                             },
                         ]),
                     },

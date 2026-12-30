@@ -1696,6 +1696,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                         .index_converter
                         .utf8_ix_for_utf16_ix(position as usize),
                     is_emoji: false,
+                    is_rtl: metrics.bidiLevel % 2 == 1,
                 });
                 context.width = context.width.max(metrics.left + metrics.width);
                 run_left = run_left.min(metrics.left);
@@ -1762,6 +1763,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                         .index_converter
                         .utf8_ix_for_utf16_ix(utf16_idx),
                     is_emoji,
+                    is_rtl,
                 }
             });
             let glyphs = if is_rtl {

@@ -1620,6 +1620,7 @@ mod tests {
                 position: point(px(column as f32 * 10.), Pixels::ZERO),
                 index,
                 is_emoji: false,
+                is_rtl: false,
             })
             .collect();
         let line = WrappedLine {
