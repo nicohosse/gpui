@@ -206,8 +206,9 @@ pub use gestures::{
     ScrollPhysics,
 };
 pub use glass::{
-    BackdropSampling, BlurUniforms, GlassGlow, GlassLegibility, GlassShape, GlassStyle,
-    GlassUniforms, MAX_GLASS_SHAPES, PaintGlass,
+    BACKDROP_DETAIL_LEVEL, BUSY_COARSE_LEVEL, BackdropRegion, BackdropSampling, BlurPlan,
+    BlurUniforms, GlassGlow, GlassLegibility, GlassShape, GlassStyle, GlassUniforms,
+    MAX_BLUR_LEVEL, MAX_GLASS_SHAPES, PYRAMID_ALIGNMENT, PYRAMID_LEVELS, PaintGlass,
 };
 pub use global::{Global, ReadGlobal, UpdateGlobal};
 pub use gpui_macros::{
