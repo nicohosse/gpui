@@ -285,6 +285,10 @@ pub struct Style {
     /// Box shadow of the element
     pub box_shadow: Vec<BoxShadow>,
 
+    /// Liquid glass beneath the element's background, which lenses, blurs,
+    /// tints and lights whatever was painted before the element
+    pub glass: Option<crate::GlassStyle>,
+
     /// The text style of this element
     #[refineable]
     pub text: TextStyleRefinement,
@@ -719,6 +723,7 @@ impl Default for Style {
             border_style: BorderStyle::default(),
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
+            glass: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
