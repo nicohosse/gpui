@@ -6,10 +6,10 @@
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun, FontStyle,
-    FontWeight, GlyphId, LineLayout, MissingGlyph, MissingGlyphSink, Pixels, PlatformTextSystem,
-    RenderGlyphParams, SharedString, SvgRenderer, SvgTextFont, TextRun, TextSystem,
-    WindowTextSystem, font, px,
+    Affinity, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
+    FontStyle, FontWeight, GlyphId, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
+    PlatformTextSystem, RenderGlyphParams, SharedString, SvgRenderer, SvgTextFont, TextRun,
+    TextSystem, WindowTextSystem, font, px,
 };
 use std::{
     borrow::Cow,
@@ -669,6 +669,36 @@ fn glyphs_report_the_direction_they_set_in() -> Result<()> {
             }
             let hebrew = character.is_some_and(|character| !character.is_ascii());
             assert_eq!(glyph.is_rtl, hebrew, "{character:?} in {text:?}");
+        }
+    }
+
+    Ok(())
+}
+
+/// The caret places a line reports agree with each other for the glyphs every backend shapes:
+/// the caret starts on the right of right-to-left text and ends on its left, and a click where
+/// a caret draws gives a caret at the same place.
+#[test]
+fn carets_follow_the_direction_of_the_text() -> Result<()> {
+    let text_system = text_system_with_ibm_plex()?;
+
+    for text in ["\u{05d0}\u{05d1}\u{05d2}", "ab \u{05d0}\u{05d1} 12 cd"] {
+        let layout = layout_text(&*text_system, text)?;
+        let first = text.find('\u{05d0}').context("the text has an alef")?;
+        let last = text.rfind('\u{05d1}').context("the text has a bet")?;
+        let before = layout.caret_x(first, Affinity::Downstream);
+        let between = layout.caret_x(last, Affinity::Downstream);
+        let after = layout.caret_x(last + 2, Affinity::Upstream);
+        assert!(before > between && between > after, "{text:?}: {layout:?}");
+
+        for index in text.char_indices().map(|(index, _)| index) {
+            let x = layout.caret_x(index, Affinity::Downstream);
+            let (hit, affinity) = layout.caret_for_x(x);
+            let again = layout.caret_x(hit, affinity);
+            assert!(
+                (again - x).abs() < px(0.01),
+                "{text:?}: the caret at {index} draws at {x:?}, a click there at {again:?}"
+            );
         }
     }
 

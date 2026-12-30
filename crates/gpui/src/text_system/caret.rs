@@ -223,3 +223,6 @@ impl LineLayout {
         spans
     }
 }
+
+#[cfg(test)]
+mod tests;
