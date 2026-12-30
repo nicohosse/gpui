@@ -47,6 +47,7 @@ mod file_system;
 mod focus;
 mod geometry;
 mod gestures;
+mod glass;
 mod global;
 mod image_format;
 mod input;
@@ -204,6 +205,7 @@ pub use gestures::{
     GestureKinds, GestureTuning, NullPlatformGestures, OngoingScroll, PlatformGestures,
     ScrollPhysics,
 };
+pub use glass::{GlassGlow, GlassLegibility, GlassShape, GlassStyle, MAX_GLASS_SHAPES};
 pub use global::{Global, ReadGlobal, UpdateGlobal};
 pub use gpui_macros::{
     AppContext, IntoElement, Render, VisualContext, WindowContext, bench, property_test,
