@@ -144,4 +144,14 @@ impl GraphicsRenderer {
             Self::Unrendered => None,
         }
     }
+
+    /// Whether the device can draw glass and meshes.
+    pub(crate) fn supports_effects(&self) -> bool {
+        match *self {
+            #[cfg(feature = "d3d11")]
+            Self::D3D11(ref renderer) => renderer.supports_effects(),
+            #[cfg(test)]
+            Self::Unrendered => false,
+        }
+    }
 }

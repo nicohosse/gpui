@@ -1363,6 +1363,10 @@ impl PlatformWindow for WindowsWindow {
         true
     }
 
+    fn supports_effects(&self) -> bool {
+        self.state.renderer.borrow().supports_effects()
+    }
+
     fn get_title(&self) -> String {
         // SAFETY: This window owns a live HWND on the calling thread.
         let length = unsafe { GetWindowTextLengthW(self.inner.hwnd) };

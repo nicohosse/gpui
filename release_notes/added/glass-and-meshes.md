@@ -1,0 +1,1 @@
+gpui: Add liquid glass and lit triangle meshes. Paint them with `Window::paint_glass` and `Window::paint_mesh`, or put glass beneath an element with `Styled::glass`. `Window::supports_effects` says whether the window's renderer draws them.
