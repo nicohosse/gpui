@@ -279,12 +279,12 @@ fn glass_thickens_its_tint_to_keep_its_text_legible() -> anyhow::Result<()> {
 }
 
 #[test]
-fn glass_refracts_what_lies_beyond_its_rim() -> anyhow::Result<()> {
+fn glass_folds_what_lies_within_it_back_into_its_rim() -> anyhow::Result<()> {
     let refracted = |refraction: f32| -> anyhow::Result<f32> {
         let mut scene = Scene::default();
         scene.insert_primitive(quad(rect(0., 0., 160., 96.), gpui::black()));
-        // A red stripe just outside the glass's left edge.
-        scene.insert_primitive(quad(rect(34., 0., 6., 96.), gpui::red()));
+        // A red stripe inside the glass, clear of its left edge.
+        scene.insert_primitive(quad(rect(46., 0., 5., 96.), gpui::red()));
         scene.insert_primitive(glass(
             rect(40., 16., 80., 64.),
             16.,
@@ -435,10 +435,12 @@ fn glass_drops_a_shadow_that_deepens_over_busy_content() -> anyhow::Result<()> {
             },
         ));
         let image = render(&mut scene)?;
-        // Below the glass, on a light column of the stripes.
+        // Below the glass and far from it, on the same column of the stripes.
         let below = channel(&image, 81, 66, 1);
         let far = channel(&image, 81, 92, 1);
-        Ok(far - below)
+        // A shadow takes a share of the light, so a darker column loses less
+        // of it to the same shadow.
+        Ok(1. - below / far)
     };
     let plain = shadow_at(false)?;
     let busy = shadow_at(true)?;
@@ -754,4 +756,41 @@ fn the_shader_reads_the_pyramid_levels_the_plan_builds() {
         shader.contains(&detail),
         "the shader's detail level differs from {detail}"
     );
+}
+
+/// Square corners are the round ones of no radius, in the glass and in its shadow.
+#[test]
+fn glass_with_square_corners_looks_like_glass_with_tiny_ones() -> anyhow::Result<()> {
+    for corner_exponent in [2., 4.] {
+        let drawn = |radius: f32| -> anyhow::Result<BgraImage> {
+            let mut scene = Scene::default();
+            split_backdrop(&mut scene);
+            scene.insert_primitive(glass(
+                rect(40., 16., 80., 48.),
+                radius,
+                GlassStyle {
+                    corner_exponent,
+                    ..GlassStyle::default()
+                },
+            ));
+            render(&mut scene)
+        };
+        let (square, tiny) = (drawn(0.)?, drawn(0.05)?);
+        let mut worst = (0., 0, 0);
+        for y in 0..96 {
+            for x in 0..160 {
+                for index in 0..3 {
+                    let apart = (channel(&square, x, y, index) - channel(&tiny, x, y, index)).abs();
+                    if apart.is_nan() || apart > worst.0 {
+                        worst = (apart, x, y);
+                    }
+                }
+            }
+        }
+        assert!(
+            worst.0 < 0.03,
+            "exponent {corner_exponent}: (difference, x, y) {worst:?}"
+        );
+    }
+    Ok(())
 }

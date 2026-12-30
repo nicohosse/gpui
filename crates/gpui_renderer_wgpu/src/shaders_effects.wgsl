@@ -24,8 +24,8 @@ struct GlobalParams {
 @group(2) @binding(2) var s_linear: sampler;
 
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
-const HALF_PI: f32 = 1.5707964;
-const GLASS_IOR: f32 = 1.5;
+// How many wavelengths the rim parts light into, from red to blue.
+const SPECTRUM: i32 = 7;
 const BACKDROP_DETAIL_LEVEL: f32 = 3.0;
 // How much detail, as the distance in sRGB between a fine and a coarse
 // pyramid level averaged over the busy taps, makes the backdrop start and
@@ -35,9 +35,14 @@ const BUSY_DETAIL: vec2<f32> = vec2<f32>(0.04, 0.16);
 // The pyramid levels whose difference measures how busy the backdrop is:
 // the fine one keeps the strokes of small text, the coarse one spans a word.
 const BUSY_LEVELS: vec2<f32> = vec2<f32>(1.0, 4.0);
-// How far, in device pixels along each axis, the four taps that measure how
-// busy the backdrop is lie from the position they measure.
-const BUSY_REACH: f32 = 6.0;
+// How many taps measure how busy the backdrop is, and how far, in device
+// pixels, the furthest lies from the position they measure at the least.
+const BUSY_TAPS: i32 = 12;
+const BUSY_REACH: f32 = 9.0;
+// How much of the full blur glass takes over busy content when its blur
+// adapts. The rest is the backdrop's softened detail, which keeps the glass
+// clear: what lies beneath stays a shape within a halo, never a flat frost.
+const MOST_HAZE: f32 = 0.55;
 
 fn srgb_to_linear(srgb: vec3<f32>) -> vec3<f32> {
     let cutoff = srgb < vec3<f32>(0.04045);
@@ -202,8 +207,12 @@ fn vs_glass(@builtin(vertex_index) vertex_id: u32) -> GlassVarying {
     return out;
 }
 
-// Signed distance to one shape's edge, negative inside. Corners follow a
-// superellipse of the corner exponent: 2 is a circle, larger is smoother.
+// Signed distance to one shape's edge, negative inside. An exponent of 2
+// draws circular corners. A larger one draws continuous corners: each starts
+// to turn earlier than a circle and passes through the same middle, so the
+// corner looks as round as its radius says. Where a side is too short to
+// start earlier, the corner nears a circle again, so a capsule keeps round
+// ends.
 fn shape_distance(position: vec2<f32>, index: u32) -> f32 {
     let rect = glass.shapes[index * 2u];
     let radii = glass.shapes[index * 2u + 1u];
@@ -213,17 +222,25 @@ fn shape_distance(position: vec2<f32>, index: u32) -> f32 {
     if (from_center.x >= 0.0) {
         radius = select(radii.z, radii.y, from_center.y < 0.0);
     }
-    radius = min(radius, min(half_size.x, half_size.y));
-    let corner = abs(from_center) - half_size + radius;
+    // A square corner is a round one too small to see: with no radius at all,
+    // the shares below would divide nothing by nothing.
+    let room = max(min(half_size.x, half_size.y), 0.01);
+    radius = clamp(radius, 0.01, room);
+    // How far a corner's middle lies from its bounds, along each axis, as a
+    // share of the radius: of a circle, and of the superellipse asked for.
+    let circle_gap = 1.0 - pow(2.0, -0.5);
+    let asked_gap = 1.0 - pow(2.0, -1.0 / glass.surface.w);
+    let reach = min(radius * circle_gap / asked_gap, room);
+    let corner = abs(from_center) - half_size + reach;
     let outside = max(corner, vec2<f32>(0.0));
-    let exponent = glass.surface.w;
     let largest = max(outside.x, outside.y);
     var corner_distance = 0.0;
     if (largest > 0.0) {
+        let exponent = -1.0 / log2(1.0 - circle_gap * radius / reach);
         let ratio = outside / largest;
         corner_distance = largest * pow(pow(ratio.x, exponent) + pow(ratio.y, exponent), 1.0 / exponent);
     }
-    return corner_distance + min(max(corner.x, corner.y), 0.0) - radius;
+    return corner_distance + min(max(corner.x, corner.y), 0.0) - reach;
 }
 
 // Signed distance to the glass: its shapes, melted together within the
@@ -244,16 +261,11 @@ fn glass_distance(position: vec2<f32>) -> f32 {
     return distance;
 }
 
-// The outward direction of the glass's edge at `position`.
-fn glass_normal(position: vec2<f32>) -> vec2<f32> {
+// How the distance to the glass's edge grows at `position`.
+fn glass_gradient(position: vec2<f32>) -> vec2<f32> {
     let dx = glass_distance(position + vec2<f32>(1.0, 0.0)) - glass_distance(position - vec2<f32>(1.0, 0.0));
     let dy = glass_distance(position + vec2<f32>(0.0, 1.0)) - glass_distance(position - vec2<f32>(0.0, 1.0));
-    let gradient = vec2<f32>(dx, dy);
-    let length_squared = dot(gradient, gradient);
-    if (length_squared < 1e-8) {
-        return vec2<f32>(0.0);
-    }
-    return gradient * inverseSqrt(length_squared);
+    return vec2<f32>(dx, dy) * 0.5;
 }
 
 // The blurred backdrop at a window position, in linear light.
@@ -268,6 +280,26 @@ fn backdrop_level(position: vec2<f32>, level: f32) -> vec3<f32> {
     return textureSampleLevel(t_secondary, s_linear, uv, level).rgb;
 }
 
+// The backdrop with only its finest detail softened, by about `radius`
+// device pixels.
+fn soft_backdrop(position: vec2<f32>, radius: f32) -> vec3<f32> {
+    let level = clamp(log2(max(radius, 1.0)), 0.0, 2.0);
+    let near = radius * 0.35;
+    let far = radius * 0.85;
+    return 0.25 * (
+        backdrop_level(position + vec2<f32>(near, far), level) +
+        backdrop_level(position + vec2<f32>(far, -near), level) +
+        backdrop_level(position + vec2<f32>(-near, -far), level) +
+        backdrop_level(position + vec2<f32>(-far, near), level)
+    );
+}
+
+// What the glass shows of the backdrop at a window position: its detail,
+// softened, within a halo of the full blur that takes over by `haze`.
+fn seen_backdrop(position: vec2<f32>, radius: f32, haze: f32) -> vec3<f32> {
+    return mix(soft_backdrop(position, radius), blurred_backdrop(position), haze);
+}
+
 // An approximation of the error function, within 2e-4.
 fn erf_approx(x: f32) -> f32 {
     let s = sign(x);
@@ -278,30 +310,38 @@ fn erf_approx(x: f32) -> f32 {
 }
 
 // How busy the backdrop is around `position`, from 0 over plain content to
-// 1 over detail: the detail finer than a word, averaged over four taps
-// around it, so it changes smoothly across a passage rather than glyph by
-// glyph.
+// 1 over detail: the detail finer than a word, averaged over a disc as wide
+// as the blur, so it changes smoothly across a passage rather than glyph by
+// glyph or stripe by stripe.
 fn busyness(position: vec2<f32>) -> f32 {
+    let reach = max(glass.optics.x * 2.0, BUSY_REACH);
+    // Text and blur grow alike with the display's scale, so a wide blur
+    // looks for detail a level coarser, where it no longer flickers.
+    let fine_level = clamp(log2(max(glass.optics.x, 1.0) * 0.25), BUSY_LEVELS.x, BUSY_LEVELS.x + 1.0);
     var detail = 0.0;
-    for (var tap = 0u; tap < 4u; tap += 1u) {
-        let corner = vec2<f32>(f32(tap & 1u), f32(tap >> 1u)) * 2.0 - 1.0;
-        let at = position + corner * BUSY_REACH;
-        let fine = linear_to_srgb(saturate(backdrop_level(at, BUSY_LEVELS.x)));
+    var total = 0.0;
+    for (var tap = 0; tap < BUSY_TAPS; tap += 1) {
+        // The golden angle spreads the taps evenly over the disc, and the
+        // outer ones count less, so none shows where it meets an edge.
+        let angle = f32(tap) * 2.3999632;
+        let share = (f32(tap) + 0.5) / f32(BUSY_TAPS);
+        let weight = 1.0 - share;
+        let at = position + reach * sqrt(share) * vec2<f32>(cos(angle), sin(angle));
+        let fine = linear_to_srgb(saturate(backdrop_level(at, fine_level)));
         let coarse = linear_to_srgb(saturate(backdrop_level(at, BUSY_LEVELS.y)));
-        detail += length(fine - coarse);
+        detail += weight * length(fine - coarse);
+        total += weight;
     }
-    return smoothstep(BUSY_DETAIL.x, BUSY_DETAIL.y, detail * 0.25);
+    return smoothstep(BUSY_DETAIL.x, BUSY_DETAIL.y, detail / total);
 }
 
-// How strong the drop shadow is beneath `position`: deeper over busy content,
-// where it separates the glass from detail, and lighter over plain light
-// backgrounds, where a strong shadow looks dirty.
+// How strong the drop shadow is beneath `position`: lighter over plain light
+// backgrounds, where a strong shadow looks dirty, and deeper the more dark
+// detail, such as text, lies there, where it lifts the glass off it. A coarse
+// level alone decides, or the shadow would trace that detail.
 fn adaptive_shadow(position: vec2<f32>) -> f32 {
-    let sharp = backdrop_level(position, 0.0);
-    let coarse = backdrop_level(position, BACKDROP_DETAIL_LEVEL);
-    let detail = length(sharp - coarse);
-    let brightness = dot(coarse, LUMA);
-    let adapted = clamp(0.55 + 2.5 * detail + 0.6 * (1.0 - brightness), 0.35, 1.6);
+    let brightness = dot(backdrop_level(position, BUSY_LEVELS.y), LUMA);
+    let adapted = 0.65 + 0.8 * (1.0 - brightness);
     return mix(1.0, adapted, glass.shading.w);
 }
 
@@ -335,7 +375,12 @@ fn legible_alpha(backdrop: vec3<f32>, tint: vec3<f32>, alpha: f32, bound: f32) -
 fn fs_glass(input: GlassVarying) -> @location(0) vec4<f32> {
     let position = input.position.xy;
     let materialize = glass.state.x;
-    let distance = glass_distance(position);
+    // A superellipse's own measure is not a length, so the gradient turns it
+    // into one: the rim is then as wide around a corner as along a side.
+    let gradient = glass_gradient(position);
+    let steepness = length(gradient);
+    let distance = glass_distance(position) / max(steepness, 0.5);
+    let normal = select(vec2<f32>(0.0), gradient / max(steepness, 1e-4), steepness > 1e-4);
     let coverage = saturate(0.5 - distance);
 
     // The drop shadow, in the target's sRGB encoding, premultiplied.
@@ -354,19 +399,15 @@ fn fs_glass(input: GlassVarying) -> @location(0) vec4<f32> {
     // surface turns flat.
     let depth = saturate(-distance / glass.optics.z);
     let rim_side = 1.0 - depth;
-    let normal = glass_normal(position);
 
-    // The rim's height follows a squircle, h(t) = (1 - (1 - t)^4)^(1/4), so
-    // it is steep at the edge and flat inside. Snell's law turns its slope
-    // into how far light bends, which stays bounded as the slope grows.
-    let rim_side_4 = rim_side * rim_side * rim_side * rim_side;
-    let slope = rim_side * rim_side * rim_side * pow(max(1.0 - rim_side_4, 1e-4), -0.75);
-    let tilt = atan(slope);
-    let deviation = tilt - asin(sin(tilt) / GLASS_IOR);
-    let bend = deviation / (HALF_PI - asin(1.0 / GLASS_IOR));
+    // The rim is round like the edge of a lens: flat where it meets the
+    // middle, upright at the edge. The steeper it is, the further in it
+    // shows the backdrop from. That grows faster than the way to the edge,
+    // so the outer rim folds the backdrop back on itself like a mirror and
+    // presses it together at the very edge.
+    let upright = sqrt(max(1.0 - rim_side * rim_side, 0.0));
+    let bend = 1.0 - upright;
 
-    // Refraction pulls in the backdrop from further out along the normal,
-    // and disperses each channel by a slightly different amount.
     // Moving glass drags its refraction along behind it, as a lens moved
     // over a page does. Only the glass being moved does: the lag fades
     // with distance from the touch that moves it, so other glass of the
@@ -374,25 +415,30 @@ fn fs_glass(input: GlassVarying) -> @location(0) vec4<f32> {
     let from_touch = position - glass.glow.xy;
     let moved_reach = max(glass.glow.z, 1.0) * 1.5;
     let moved = exp(-dot(from_touch, from_touch) / (moved_reach * moved_reach));
-    let displacement = (normal * glass.optics.w + glass.motion.xy * moved) * bend * materialize;
-    let dispersion = glass.surface.x;
-    var body = vec3<f32>(
-        blurred_backdrop(position + displacement * (1.0 + dispersion)).r,
-        blurred_backdrop(position + displacement).g,
-        blurred_backdrop(position + displacement * (1.0 - dispersion)).b,
-    );
+    let displacement = (glass.motion.xy * moved - normal * glass.optics.w) * bend * materialize;
+
     let busy = busyness(position);
     // The blur adapts to what lies beneath: plain content shows through
     // clear, and only busy content, whose detail would show through text,
-    // takes the full blur.
-    let blur_adaptivity = glass.glow.w;
-    if (blur_adaptivity > 0.0) {
-        let sharp = vec3<f32>(
-            backdrop_level(position + displacement * (1.0 + dispersion), 0.0).r,
-            backdrop_level(position + displacement, 0.0).g,
-            backdrop_level(position + displacement * (1.0 - dispersion), 0.0).b,
-        );
-        body = mix(sharp, body, mix(1.0, busy, blur_adaptivity));
+    // takes the full blur. The rim stays clear, since what it folds back is
+    // what makes it look like glass.
+    let haze = mix(1.0, MOST_HAZE * busy, glass.glow.w) * (1.0 - 0.8 * rim_side * rim_side);
+    let softness = min(glass.optics.x * 0.25, 3.0) * mix(1.0, 0.3, rim_side);
+    let dispersion = glass.surface.x;
+    var body = vec3<f32>(0.0);
+    if (length(displacement) * abs(dispersion) < 0.25) {
+        body = seen_backdrop(position + displacement, softness, haze);
+    } else {
+        // Glass bends blue light more than red, so the steep rim parts
+        // white light into its colors, each wavelength a little further in.
+        var total = vec3<f32>(0.0);
+        for (var index = 0; index < SPECTRUM; index += 1) {
+            let wave = f32(index) / f32(SPECTRUM - 1) * 2.0 - 1.0;
+            let weight = max(vec3<f32>(1.0) - abs(vec3<f32>(wave) - vec3<f32>(-0.7, 0.0, 0.7)) / 0.7, vec3<f32>(0.0));
+            body += weight * seen_backdrop(position + displacement * (1.0 + dispersion * wave), softness, haze);
+            total += weight;
+        }
+        body /= total;
     }
     // Over a flat backdrop the glass has nothing to bend, so it would
     // vanish into the ground: there its tint thickens to at least the flat
@@ -427,14 +473,24 @@ fn fs_glass(input: GlassVarying) -> @location(0) vec4<f32> {
     let toward = saturate(facing);
     let away = saturate(-facing);
     let rim_strength = glass.rim.a * (1.0 + glass.motion.w * flat) * materialize;
-    let shade = glass.light.w * materialize * rim_side * rim_side * pow(away, 1.5);
+    // Glass swallows a little light where it is seen through the most of it,
+    // along the upright rim, so its edge still shows on a white ground.
+    let shade = glass.light.w * materialize * (0.6 * bend + 0.4 * rim_side * rim_side * away);
     body *= 1.0 - shade;
-    // Schlick's Fresnel term without its constant 4%, which a directional
-    // light only adds where the surface turns: the flat middle stays clear.
-    let fresnel = pow(1.0 - cos(tilt), 5.0);
-    var highlight = glass.light.z * fresnel * (toward * toward + 0.45 * away * away);
-    let line = saturate(1.0 - (-distance) / max(glass.surface.z, 0.5));
-    highlight += line * (0.35 + 0.65 * saturate(toward + 0.5 * away));
+    // Light glances off both edges that lie across it: the one it meets and,
+    // through the glass, the one opposite. Between them the line all but
+    // fades, which is what tells a lit edge from a drawn outline.
+    let across = toward * toward + 0.8 * away * away;
+    let fresnel = pow(bend, 3.0);
+    // A line thinner than a pixel covers only that share of it, so it looks
+    // as fine on a display of any scale.
+    let thickness = glass.surface.z;
+    let line = saturate(1.0 - (-distance - 0.5) / max(thickness, 0.5)) * saturate(thickness);
+    let highlight = line * (0.22 + 0.78 * across) + glass.light.z * fresnel * across * 0.35;
+    // The upright edge also mirrors what lies just outside, so the line
+    // takes on the colors around the glass.
+    let around = blurred_backdrop(position + normal * glass.optics.z * 0.5);
+    body += around * line * (0.25 + 0.5 * across) * materialize;
     body += srgb_to_linear(glass.rim.rgb) * highlight * rim_strength;
 
     // A touch is light entering the glass where it lands: it fades with

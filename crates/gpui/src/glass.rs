@@ -5,10 +5,11 @@
 //! or with the [`glass`](crate::Styled::glass) style. Each renderer captures
 //! what was drawn before the glass, blurs it with a Gaussian of the style's
 //! radius, and runs one fragment shader over the result. That shader models
-//! the glass as a slab whose rim curves down like a squircle, so it
+//! the glass as a slab whose rim is round like the edge of a lens, so it
 //!
-//! - refracts the backdrop through the curved rim, with a little chromatic
-//!   dispersion, while the flat middle shows the blurred backdrop undisturbed,
+//! - folds the backdrop back on itself in the curved rim and parts it into a
+//!   trace of its colors there, while the flat middle shows it undisturbed,
+//!   softened within a halo of its blur,
 //! - tints like colored glass, with the tint's lightness following the
 //!   brightness of what is beneath it,
 //! - lights the rim with a Fresnel highlight from a movable light, darkens the
@@ -53,13 +54,16 @@ pub struct GlassStyle {
     /// How wide the curved rim is. Refraction and the rim light happen there.
     pub bevel: Pixels,
     /// How far the rim displaces the backdrop at its steepest point. Positive
-    /// values pull in what lies just outside the glass, as thick glass does.
+    /// values show it from further in, so a rim that displaces by more than
+    /// its own width mirrors it, as the edge of a thick lens does. Negative
+    /// values pull in what lies just outside the glass.
     pub refraction: Pixels,
     /// How far the color channels separate under refraction, as a fraction
     /// of the displacement.
     pub dispersion: f32,
-    /// The corner exponent: 2 draws circular corners, larger values draw the
-    /// continuous corners of a superellipse.
+    /// The corner exponent: 2 draws circular corners, larger values draw
+    /// continuous corners that look as round but turn more gently. A capsule
+    /// keeps its round ends with any exponent.
     pub corner_exponent: f32,
     /// How close shapes of one group must come before they melt together.
     pub merge: Pixels,
@@ -293,6 +297,15 @@ impl PaintGlass {
             radius: px(1.),
             color: Hsla::transparent_black(),
         });
+        // Opposite rims may meet but not overlap, so a rim is at most half
+        // the smallest shape wide, and bends as much less as it is narrower.
+        let full_bevel = device(style.bevel).max(1.);
+        let shape_count = self.shape_count.clamp(1, MAX_GLASS_SHAPES as u32);
+        let bevel = self.shapes[..shape_count as usize]
+            .iter()
+            .map(|shape| shape.bounds.size.width.0.min(shape.bounds.size.height.0) / 2.)
+            .fold(full_bevel, f32::min)
+            .max(1.);
         let mut shapes = [[0.; 8]; MAX_GLASS_SHAPES];
         for (target, shape) in shapes.iter_mut().zip(&self.shapes) {
             let radii = &shape.corner_radii;
@@ -327,8 +340,8 @@ impl PaintGlass {
             optics: [
                 self.blur_sigma(),
                 style.saturation,
-                device(style.bevel).max(1.),
-                device(style.refraction),
+                bevel,
+                device(style.refraction) * bevel / full_bevel,
             ],
             surface: [
                 style.dispersion,
@@ -345,7 +358,7 @@ impl PaintGlass {
             state: [
                 style.materialize.clamp(0., 1.),
                 style.tone_range.clamp(0., 1.),
-                self.shape_count.clamp(1, MAX_GLASS_SHAPES as u32) as f32,
+                shape_count as f32,
                 style
                     .legibility
                     .map_or(0., |legibility| legibility.luminance_bound()),
