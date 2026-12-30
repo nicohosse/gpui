@@ -1,0 +1,5 @@
+# The Metal and HLSL effect shaders are translated from the WGSL source by
+# a test in gpui_renderer_wgpu; write them again with
+# GPUI_UPDATE_EFFECT_SHADERS=1.
+crates/gpui_renderer_metal/src/shaders_effects.metal linguist-generated
+crates/gpui_renderer_d3d11/src/shaders_effects.hlsl linguist-generated
