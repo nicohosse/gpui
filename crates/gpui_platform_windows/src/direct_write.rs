@@ -2409,11 +2409,13 @@ mod tests {
     use crate::direct_write::{StringIndexConverter, glyph_utf16_start_indices};
     use anyhow::{Context, Result};
     use gpui::{
-        Font, FontFallbacks, FontRun, FontWeight, GlyphId, PlatformTextSystem, RenderGlyphParams,
-        px,
+        Affinity, Font, FontFallbacks, FontRun, FontWeight, GlyphId, PlatformTextSystem,
+        RenderGlyphParams, TextRun, TextSystem, WindowTextSystem, px,
     };
     use windows::Win32::Graphics::DirectWrite::{
-        DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS, DWRITE_UNICODE_RANGE,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_HIT_TEST_METRICS,
+        DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+        DWRITE_TEXT_METRICS, DWRITE_UNICODE_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP,
     };
 
     #[test]
@@ -2850,6 +2852,97 @@ mod tests {
                 layout.width,
                 native_metrics.widthIncludingTrailingWhitespace
             );
+        }
+        Ok(())
+    }
+
+    /// A caret before each character of text that mixes directions draws
+    /// where DirectWrite's own hit test puts that character's leading edge,
+    /// which in right-to-left text is its right edge.
+    #[test]
+    fn carets_in_mixed_direction_text_match_direct_write() -> Result<()> {
+        let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);
+        let text_system =
+            WindowTextSystem::new(Arc::new(TextSystem::new(platform_text_system.clone())));
+        let font = Font {
+            family: "Segoe UI".into(),
+            ..Default::default()
+        };
+        let font_id = platform_text_system.font_id(&font)?;
+        let font_size = px(16.0);
+        let tab_interval = platform_text_system
+            .layout_line("    ", font_size, &[FontRun { font_id, len: 4 }])
+            .width;
+        let format = {
+            let state = platform_text_system.state.read();
+            let font = &state.fonts[font_id.0];
+            unsafe {
+                platform_text_system.components.factory.CreateTextFormat(
+                    &font.font_family_h,
+                    &font.font_collection,
+                    font.font_face.GetWeight(),
+                    font.font_face.GetStyle(),
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    font_size.as_f32(),
+                    &platform_text_system.components.locale,
+                )?
+            }
+        };
+        unsafe {
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            format.SetIncrementalTabStop(tab_interval.as_f32())?;
+        }
+        for text in [
+            "אב",
+            "aאבb",
+            "a\tאב\tb",
+            "ab אבג c",
+            "سلام عليكم",
+            "x שלום 12 y",
+            "שלום abc",
+            "אב 12 cd ef",
+        ] {
+            let runs = [TextRun {
+                len: text.len(),
+                font: font.clone(),
+                ..Default::default()
+            }];
+            let shaped = text_system.shape_line(text.into(), font_size, &runs, None);
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            let right_to_left =
+                unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl;
+            let layout = unsafe {
+                format.SetReadingDirection(if right_to_left {
+                    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+                } else {
+                    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+                })?;
+                platform_text_system.components.factory.CreateTextLayout(
+                    &utf16,
+                    &format,
+                    if right_to_left { 0.0 } else { f32::INFINITY },
+                    f32::INFINITY,
+                )?
+            };
+            // Where the reference layout's text starts, which a
+            // right-to-left paragraph sets leftward from its right edge.
+            let mut reference = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut reference)? };
+            let mut utf16_index = 0;
+            for (index, character) in text.char_indices() {
+                let (mut x, mut y) = (0.0, 0.0);
+                let mut metrics = DWRITE_HIT_TEST_METRICS::default();
+                unsafe {
+                    layout.HitTestTextPosition(utf16_index, false, &mut x, &mut y, &mut metrics)?;
+                }
+                let x = x - reference.left;
+                let caret = shaped.caret_x(index, Affinity::Downstream);
+                assert!(
+                    (caret - px(x)).abs() < px(0.01),
+                    "{text:?}, index={index}: DirectWrite {x}, caret {caret:?}"
+                );
+                utf16_index += character.len_utf16() as u32;
+            }
         }
         Ok(())
     }
