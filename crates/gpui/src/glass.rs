@@ -19,7 +19,9 @@
 //!
 //! The shader is the same on every platform, so glass looks the same on each.
 
-use crate::{Bounds, Corners, Hsla, Pixels, Point, ScaledPixels, point, px};
+use crate::{
+    Bounds, ContentMask, Corners, DrawOrder, Hsla, Pixels, Point, Rgba, ScaledPixels, point, px,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -237,9 +239,252 @@ pub struct GlassShape {
     pub corner_radii: Corners<ScaledPixels>,
 }
 
+/// Glass in the scene: up to [`MAX_GLASS_SHAPES`] shapes that refract and
+/// blur what was drawn before them, in device pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct PaintGlass {
+    /// The glass's position among the scene's other primitives.
+    pub order: DrawOrder,
+    /// Where the glass draws: its shapes, merged, with room for the shadow.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The clip applied to the glass.
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// The shapes. Only the first `shape_count` are used.
+    pub shapes: [GlassShape; MAX_GLASS_SHAPES],
+    /// How many shapes the glass has, at least one.
+    pub shape_count: u32,
+    /// The glass's optics, scaled to device pixels.
+    pub style: GlassStyle,
+    /// The window's scale factor, which scales the style's lengths.
+    pub scale_factor: f32,
+}
+
+impl PaintGlass {
+    /// The area whose backdrop the glass reads: its bounds and the reach of
+    /// its blur and refraction.
+    pub fn backdrop_bounds(&self) -> Bounds<ScaledPixels> {
+        let reach = self.style.reach().scale(self.scale_factor);
+        self.bounds.dilate(reach)
+    }
+
+    /// The Gaussian blur's standard deviation, in device pixels.
+    pub fn blur_sigma(&self) -> f32 {
+        (self.style.blur.0 * self.scale_factor).max(0.)
+    }
+
+    /// The values the glass shaders read. Each renderer uploads this struct
+    /// as it is, so its layout is shared by every shading language: four
+    /// float vectors per field, with no padding.
+    ///
+    /// `backdrop` is the captured area of the window, and `sampling` says how
+    /// the renderer stored it.
+    pub fn uniforms(
+        &self,
+        backdrop: Bounds<ScaledPixels>,
+        sampling: BackdropSampling,
+    ) -> GlassUniforms {
+        let scale = self.scale_factor;
+        let style = &self.style;
+        let device = |length: Pixels| length.0 * scale;
+        let light = style.light_angle.to_radians();
+        let glow = style.glow.unwrap_or(GlassGlow {
+            center: Point::default(),
+            radius: px(1.),
+            color: Hsla::transparent_black(),
+        });
+        let mut shapes = [[0.; 8]; MAX_GLASS_SHAPES];
+        for (target, shape) in shapes.iter_mut().zip(&self.shapes) {
+            let radii = &shape.corner_radii;
+            *target = [
+                shape.bounds.origin.x.0,
+                shape.bounds.origin.y.0,
+                shape.bounds.size.width.0,
+                shape.bounds.size.height.0,
+                radii.top_left.0,
+                radii.top_right.0,
+                radii.bottom_right.0,
+                radii.bottom_left.0,
+            ];
+        }
+        GlassUniforms {
+            bounds: bounds_vector(self.bounds),
+            content_mask: bounds_vector(self.content_mask.bounds),
+            backdrop: bounds_vector(backdrop),
+            backdrop_scale: sampling.scale,
+            backdrop_limit: sampling.limit,
+            tint: rgba_vector(style.tint),
+            rim: rgba_vector(style.rim),
+            shadow: rgba_vector(style.shadow),
+            glow_color: rgba_vector(glow.color),
+            glow: [
+                glow.center.x.0 * scale,
+                glow.center.y.0 * scale,
+                device(glow.radius).max(1.),
+                style.blur_adaptivity.clamp(0., 1.),
+            ],
+            light: [light.sin(), -light.cos(), style.specular, style.shade],
+            optics: [
+                self.blur_sigma(),
+                style.saturation,
+                device(style.bevel).max(1.),
+                device(style.refraction),
+            ],
+            surface: [
+                style.dispersion,
+                device(style.merge).max(0.),
+                device(style.rim_width).max(0.),
+                style.corner_exponent.max(1.),
+            ],
+            shading: [
+                device(style.shadow_blur).max(0.5),
+                device(style.shadow_offset.x),
+                device(style.shadow_offset.y),
+                style.adaptivity.clamp(0., 1.),
+            ],
+            state: [
+                style.materialize.clamp(0., 1.),
+                style.tone_range.clamp(0., 1.),
+                self.shape_count.clamp(1, MAX_GLASS_SHAPES as u32) as f32,
+                style
+                    .legibility
+                    .map_or(0., |legibility| legibility.luminance_bound()),
+            ],
+            motion: [
+                device(style.parallax.x),
+                device(style.parallax.y),
+                style.flat_tint.clamp(0., 1.),
+                style.flat_rim.max(0.),
+            ],
+            shapes,
+        }
+    }
+}
+
+fn bounds_vector(bounds: Bounds<ScaledPixels>) -> [f32; 4] {
+    [
+        bounds.origin.x.0,
+        bounds.origin.y.0,
+        bounds.size.width.0,
+        bounds.size.height.0,
+    ]
+}
+
+fn rgba_vector(color: Hsla) -> [f32; 4] {
+    let rgba = Rgba::from(color);
+    [rgba.r, rgba.g, rgba.b, rgba.a]
+}
+
+/// The values the glass shaders read, in device pixels and sRGB colors.
+///
+/// Every field is a vector of four floats, so the struct needs no padding in
+/// WGSL, Metal or HLSL constant buffers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct GlassUniforms {
+    /// The drawn area: origin and size.
+    pub bounds: [f32; 4],
+    /// The clip: origin and size.
+    pub content_mask: [f32; 4],
+    /// The captured backdrop's area in the window: origin and size.
+    pub backdrop: [f32; 4],
+    /// See [`BackdropSampling::scale`].
+    pub backdrop_scale: [f32; 4],
+    /// See [`BackdropSampling::limit`].
+    pub backdrop_limit: [f32; 4],
+    /// The tint, with its strength as alpha.
+    pub tint: [f32; 4],
+    /// The rim highlight, with its strength as alpha.
+    pub rim: [f32; 4],
+    /// The drop shadow, with its strength as alpha.
+    pub shadow: [f32; 4],
+    /// The glow, with its strength as alpha.
+    pub glow_color: [f32; 4],
+    /// The glow's centre and radius, and the blur adaptivity.
+    pub glow: [f32; 4],
+    /// The direction towards the light, the specular strength and the shade.
+    pub light: [f32; 4],
+    /// The blur's deviation, the saturation, the bevel and the refraction.
+    pub optics: [f32; 4],
+    /// The dispersion, the merge distance, the rim width and the corner exponent.
+    pub surface: [f32; 4],
+    /// The shadow's deviation and offset, and the adaptivity.
+    pub shading: [f32; 4],
+    /// The materialization, the tone range, the shape count and the
+    /// luminance bound of [`GlassLegibility::luminance_bound`].
+    pub state: [f32; 4],
+    /// The parallax, the flat tint and the flat rim.
+    pub motion: [f32; 4],
+    /// Each shape's origin, size and corner radii.
+    pub shapes: [[f32; 8]; MAX_GLASS_SHAPES],
+}
+
+impl GlassUniforms {
+    /// The struct as bytes, for uploading.
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: the struct is `repr(C)` and holds only `f32`s, so it has no
+        // padding and every byte is initialized.
+        unsafe {
+            std::slice::from_raw_parts(
+                (self as *const Self).cast::<u8>(),
+                std::mem::size_of::<Self>(),
+            )
+        }
+    }
+}
+
+/// How a renderer stored the captured backdrop, for the glass shader to read
+/// it. Positions are relative to the backdrop's origin, in device pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BackdropSampling {
+    /// What turns a position into texture coordinates: x and y for the
+    /// blurred backdrop, z and w for the unblurred pyramid, whose levels
+    /// halve the backdrop's size.
+    pub scale: [f32; 4],
+    /// The largest texture coordinates that hold the backdrop, in the same
+    /// order, so that reads past its edge repeat the edge.
+    pub limit: [f32; 4],
+}
+
+/// The values the backdrop's downsampling and blur shaders read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct BlurUniforms {
+    /// The size of one texel of the source, in texture coordinates.
+    pub texel_size: [f32; 2],
+    /// The largest texture coordinates of the source that hold the backdrop.
+    pub limit: [f32; 2],
+    /// The axis of a blur pass: (1, 0) or (0, 1).
+    pub direction: [f32; 2],
+    /// The standard deviation, in texels of the source.
+    pub sigma: f32,
+    /// How many taps on each side of the centre.
+    pub radius: f32,
+}
+
+impl BlurUniforms {
+    /// The struct as bytes, for uploading.
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: the struct is `repr(C)` and holds only `f32`s.
+        unsafe {
+            std::slice::from_raw_parts(
+                (self as *const Self).cast::<u8>(),
+                std::mem::size_of::<Self>(),
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uniforms_have_no_padding() {
+        // Sixteen four-float vectors and the shapes, each eight floats.
+        let floats = 16 * 4 + MAX_GLASS_SHAPES * 8;
+        assert_eq!(std::mem::size_of::<GlassUniforms>(), floats * 4);
+        assert_eq!(std::mem::size_of::<BlurUniforms>(), 32);
+    }
 
     #[test]
     fn legible_text_bounds_the_glass_on_the_side_it_can_reach() {

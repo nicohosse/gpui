@@ -205,7 +205,10 @@ pub use gestures::{
     GestureKinds, GestureTuning, NullPlatformGestures, OngoingScroll, PlatformGestures,
     ScrollPhysics,
 };
-pub use glass::{GlassGlow, GlassLegibility, GlassShape, GlassStyle, MAX_GLASS_SHAPES};
+pub use glass::{
+    BackdropSampling, BlurUniforms, GlassGlow, GlassLegibility, GlassShape, GlassStyle,
+    GlassUniforms, MAX_GLASS_SHAPES, PaintGlass,
+};
 pub use global::{Global, ReadGlobal, UpdateGlobal};
 pub use gpui_macros::{
     AppContext, IntoElement, Render, VisualContext, WindowContext, bench, property_test,
