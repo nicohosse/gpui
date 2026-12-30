@@ -207,8 +207,9 @@ pub use gestures::{
 };
 pub use glass::{
     BACKDROP_DETAIL_LEVEL, BUSY_COARSE_LEVEL, BackdropRegion, BackdropSampling, BlurPlan,
-    BlurUniforms, GlassGlow, GlassLegibility, GlassShape, GlassStyle, GlassUniforms,
-    MAX_BLUR_LEVEL, MAX_GLASS_SHAPES, PYRAMID_ALIGNMENT, PYRAMID_LEVELS, PaintGlass,
+    BlurUniforms, GlassBatchPlan, GlassBlurPass, GlassDraw, GlassFramePlan, GlassGlow,
+    GlassLegibility, GlassShape, GlassStyle, GlassTextureSizes, GlassUniforms, MAX_BLUR_LEVEL,
+    MAX_GLASS_SHAPES, PYRAMID_ALIGNMENT, PYRAMID_LEVELS, PaintGlass,
 };
 pub use global::{Global, ReadGlobal, UpdateGlobal};
 pub use gpui_macros::{
