@@ -42,6 +42,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "dispatch2",
     "objc2-core-foundation",
     "MTLAllocation",
+    "MTLArgument",
     "MTLBlitCommandEncoder",
     "MTLBuffer",
     "MTLCommandBuffer",
@@ -56,8 +57,10 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTLRenderPass",
     "MTLRenderPipeline",
     "MTLResource",
+    "MTLSampler",
     "MTLTexture",
     "MTLTypes",
+    "MTLVertexDescriptor",
 ] }
 objc2-quartz-core = { workspace = true, features = ["CAMetalLayer", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
 parking_lot.workspace = true

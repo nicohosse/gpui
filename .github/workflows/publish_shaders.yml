@@ -159,10 +159,10 @@ jobs:
 
           staging="$RUNNER_TEMP/metal-shaders-pkg"
           mkdir -p "$staging"
-          cp "$out_dir/shaders.metallib" "$out_dir/shaders.sha256" "$staging/"
+          cp "$out_dir/shaders.metallib" "$out_dir/shaders_effects.metallib" "$out_dir/shaders.sha256" "$staging/"
 
           archive="$RUNNER_TEMP/gpui-shaders-macos-metal.tar.gz"
-          COPYFILE_DISABLE=1 tar -C "$staging" -czf "$archive" shaders.metallib shaders.sha256
+          COPYFILE_DISABLE=1 tar -C "$staging" -czf "$archive" shaders.metallib shaders_effects.metallib shaders.sha256
           archive_sha="$(shasum -a 256 "$archive" | awk '{print $1}')"
           printf '%s  gpui-shaders-macos-metal.tar.gz\n' "$archive_sha" > "${archive}.sha256"
 

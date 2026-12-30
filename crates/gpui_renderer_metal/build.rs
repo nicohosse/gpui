@@ -14,12 +14,14 @@ const SHADER_DIGEST_FILE: &str = "shaders.sha256";
 ///
 /// On macOS they are compiled with `xcrun metal` and `xcrun metallib`. Other hosts
 /// (e.g. cross-compiling from Linux) have no Metal toolchain, so set `GPUI_SHADERS_DIR`
-/// to a directory containing `shaders.metallib` (and optional `shaders.sha256` digest)
+/// to a directory containing `shaders.metallib` and `shaders_effects.metallib` (and optional
+/// `shaders.sha256` digest)
 /// from `gpui_renderer_metal`'s `OUT_DIR` in a macOS build, or enable the
 /// `runtime_shaders` feature to stitch `scene.h` and `shaders.metal` on any host.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/shaders.metal");
+    println!("cargo:rerun-if-changed=src/shaders_effects.metal");
     println!("cargo:rerun-if-env-changed=DOCS_RS");
     println!("cargo:rerun-if-env-changed=GPUI_SHADERS_DIR");
 
@@ -50,7 +52,12 @@ fn main() {
     #[cfg(not(feature = "runtime_shaders"))]
     {
         let target_platform = metal_target_platform();
-        let expected_digest = compute_shader_digest(target_platform, &header_path, &shader_path);
+        // Translated from WGSL, so unlike the other shaders it needs no header.
+        let effects_shader_path = crate_dir.join("src/shaders_effects.metal");
+        let expected_digest = compute_shader_digest(
+            target_platform,
+            &[&header_path, &shader_path, &effects_shader_path],
+        );
 
         if let Some(shaders_dir) = env::var_os("GPUI_SHADERS_DIR") {
             copy_precompiled_shaders(Path::new(&shaders_dir), &out_dir, &expected_digest);
@@ -59,7 +66,18 @@ fn main() {
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            apple_build::compile_metal_shaders(&header_path, &shader_path, &out_dir);
+            apple_build::compile_metal_shaders(
+                "shaders",
+                Some(&header_path),
+                &shader_path,
+                &out_dir,
+            );
+            apple_build::compile_metal_shaders(
+                "shaders_effects",
+                None,
+                &effects_shader_path,
+                &out_dir,
+            );
             let digest_path = out_dir.join(SHADER_DIGEST_FILE);
             fs::write(&digest_path, format!("{expected_digest}\n")).unwrap_or_else(|error| {
                 panic!("Failed to write {}: {error}", digest_path.display())
@@ -75,7 +93,7 @@ fn main() {
                 panic!(
                     "Release builds for Apple targets compile Metal shaders with xcrun metal, \
                      which only runs on macOS. Set GPUI_SHADERS_DIR to a directory containing \
-                     shaders.metallib (matching shader digest {expected_digest}, release \
+                     shaders.metallib and shaders_effects.metallib (matching shader digest {expected_digest}, release \
                      shaders-metal-{}) from gpui_renderer_metal's OUT_DIR in a macOS build.",
                     &expected_digest[..12],
                 );
@@ -117,31 +135,29 @@ fn copy_precompiled_shaders(shaders_dir: &Path, out_dir: &Path, expected_digest:
             &expected_digest[..12],
         );
     }
-    let source = shaders_dir.join("shaders.metallib");
-    fs::copy(&source, out_dir.join("shaders.metallib")).unwrap_or_else(|error| {
-        panic!(
-            "Failed to copy {} from GPUI_SHADERS_DIR: {error}",
-            source.display()
-        )
-    });
+    for name in ["shaders.metallib", "shaders_effects.metallib"] {
+        let source = shaders_dir.join(name);
+        fs::copy(&source, out_dir.join(name)).unwrap_or_else(|error| {
+            panic!(
+                "Failed to copy {} from GPUI_SHADERS_DIR: {error}",
+                source.display()
+            )
+        });
+    }
 }
 
 /// Computes a line-ending-independent SHA-256 hex digest over the Metal target
-/// platform, generated `scene.h`, and `shaders.metal` so precompiled
-/// `shaders.metallib` archives are verified against the exact shader inputs.
+/// platform and `sources`, which are the generated `scene.h` and the shader files, so
+/// precompiled `metallib` archives are verified against the exact shader inputs.
 #[cfg(not(feature = "runtime_shaders"))]
-fn compute_shader_digest(target_platform: &str, header_path: &Path, shader_path: &Path) -> String {
-    let header_bytes = fs::read(header_path)
-        .unwrap_or_else(|error| panic!("Failed to read {}: {error}", header_path.display()));
-    let shader_bytes = fs::read(shader_path)
-        .unwrap_or_else(|error| panic!("Failed to read {}: {error}", shader_path.display()));
-    let mut input =
-        Vec::with_capacity(target_platform.len() + 1 + header_bytes.len() + 1 + shader_bytes.len());
-    input.extend_from_slice(target_platform.as_bytes());
-    input.push(0);
-    input.extend(header_bytes.into_iter().filter(|&b| b != b'\r'));
-    input.push(0);
-    input.extend(shader_bytes.into_iter().filter(|&b| b != b'\r'));
+fn compute_shader_digest(target_platform: &str, sources: &[&Path]) -> String {
+    let mut input = target_platform.as_bytes().to_vec();
+    for source in sources {
+        let bytes = fs::read(source)
+            .unwrap_or_else(|error| panic!("Failed to read {}: {error}", source.display()));
+        input.push(0);
+        input.extend(bytes.into_iter().filter(|&b| b != b'\r'));
+    }
     sha256_hex(&input)
 }
 
@@ -220,7 +236,11 @@ fn sha256_hex(input: &[u8]) -> String {
 /// Lets debug and docs builds for Apple targets succeed on hosts without `xcrun metal`.
 /// The resulting binary cannot create a Metal renderer.
 fn write_placeholder_shaders(out_dir: &Path) {
-    for name in ["shaders.metallib", "stitched_shaders.metal"] {
+    for name in [
+        "shaders.metallib",
+        "shaders_effects.metallib",
+        "stitched_shaders.metal",
+    ] {
         let path = out_dir.join(name);
         fs::write(&path, [])
             .unwrap_or_else(|error| panic!("failed to write {}: {error}", path.display()));
@@ -339,7 +359,14 @@ mod apple_build {
         process::{self, Command},
     };
 
-    pub(super) fn compile_metal_shaders(header_path: &Path, shader_path: &Path, out_dir: &Path) {
+    /// Compiles `shader_path`, with `header_path` included first if given, into
+    /// `{name}.metallib` in `out_dir`.
+    pub(super) fn compile_metal_shaders(
+        name: &str,
+        header_path: Option<&Path>,
+        shader_path: &Path,
+        out_dir: &Path,
+    ) {
         println!("cargo:rerun-if-env-changed=SDKROOT");
         println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
 
@@ -368,14 +395,14 @@ mod apple_build {
             OsString::from(sdk)
         };
 
-        let air_output_path = out_dir.join("shaders.air");
-        let metallib_output_path = out_dir.join("shaders.metallib");
+        let air_output_path = out_dir.join(format!("{name}.air"));
+        let metallib_output_path = out_dir.join(format!("{name}.metallib"));
 
         // The metal compiler records the resolved absolute path of its input
         // unconditionally. Compile a copy staged in OUT_DIR so the recorded
         // location is the build's canonical output directory, never the
         // checkout (corgi rejects artifacts that embed the build path).
-        let staged_shader_path = out_dir.join("shaders.metal");
+        let staged_shader_path = out_dir.join(format!("{name}.metal"));
         std::fs::copy(shader_path, &staged_shader_path).unwrap();
 
         // When targeting macOS 12+, both `metal` and `metallib` also record
@@ -393,7 +420,12 @@ mod apple_build {
                 "-c",
             ])
             .arg(&staged_shader_path)
-            .args(["-include", header_path.to_str().unwrap(), "-o"])
+            .args(
+                header_path
+                    .into_iter()
+                    .flat_map(|header_path| ["-include", header_path.to_str().unwrap()]),
+            )
+            .arg("-o")
             .arg(&air_output_path)
             .output()
             .unwrap();

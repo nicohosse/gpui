@@ -2,6 +2,7 @@
 //! Metal rendering for GPUI on macOS and iOS.
 
 mod metal_atlas;
+mod metal_effects;
 mod metal_renderer;
 
 pub use metal_renderer::*;
